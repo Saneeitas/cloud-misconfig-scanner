@@ -8,7 +8,11 @@ Derived from the IAM best practices enforced in the AWS lab where MFA
 was required for all console-enabled users.
 """
 
+from botocore.exceptions import ClientError
+
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import paginate
+from scanner.clients.aws_client import aws_error_code
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -48,36 +52,31 @@ class IAMNoMFACheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
         iam = context.aws_client.service("iam")
-        users = iam.list_users().get("Users", [])
-
-        for user in users:
+        for user in paginate(iam, "list_users", "Users"):
             username = user["UserName"]
-            user_arn = user["Arn"]
-
-            # Check if user has console access (login profile)
             try:
                 iam.get_login_profile(UserName=username)
-            except Exception:
-                # No login profile = no console access, skip
+            except ClientError as e:
+                # NoSuchEntity = no console password, so MFA isn't required here.
+                if aws_error_code(e) != "NoSuchEntity":
+                    self.record_error(user["Arn"], e)
                 continue
 
-            # Check if MFA is attached
-            mfa_devices = iam.list_mfa_devices(UserName=username).get("MFADevices", [])
+            try:
+                mfa_devices = iam.list_mfa_devices(UserName=username).get("MFADevices", [])
+            except ClientError as e:
+                self.record_error(user["Arn"], e)
+                continue
             if not mfa_devices:
-                findings.append(Finding(
-                    check_id=self.id,
-                    title=self.title,
-                    severity=self.severity,
-                    resource_id=user_arn,
-                    region=context.aws_region or "global",
-                    description=self.description,
-                    remediation=self.remediation,
-                    cloud_provider=self.cloud_provider,
-                ))
+                last_used = user.get("PasswordLastUsed")
+                details = f"Password last used {last_used:%Y-%m-%d}" if last_used else (
+                    "Password never used"
+                )
+                findings.append(self.finding(user["Arn"], "global", details))
 
         return findings

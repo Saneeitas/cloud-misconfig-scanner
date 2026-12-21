@@ -8,7 +8,11 @@ Derived from the KMS phase where a customer-managed key was created and
 applied to the S3 bucket via bucket-level encryption configuration.
 """
 
+from botocore.exceptions import ClientError
+
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import iter_buckets
+from scanner.clients.aws_client import aws_error_code
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -50,45 +54,29 @@ class S3EncryptionCheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
-        s3 = context.aws_client.service("s3")
-        buckets = s3.list_buckets().get("Buckets", [])
-
-        for bucket in buckets:
-            bucket_name = bucket["Name"]
+        for bucket_name, region, s3 in iter_buckets(context):
+            arn = f"arn:aws:s3:::{bucket_name}"
             try:
                 encryption = s3.get_bucket_encryption(Bucket=bucket_name)
-                rules = encryption.get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
-                uses_kms = any(
-                    rule.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm")
-                    == "aws:kms"
-                    for rule in rules
-                )
-                if not uses_kms:
-                    findings.append(Finding(
-                        check_id=self.id,
-                        title=self.title,
-                        severity=self.severity,
-                        resource_id=f"arn:aws:s3:::{bucket_name}",
-                        region=context.aws_region or "global",
-                        description=self.description,
-                        remediation=self.remediation,
-                        cloud_provider=self.cloud_provider,
-                    ))
-            except Exception:
-                # No encryption config = not using KMS
-                findings.append(Finding(
-                    check_id=self.id,
-                    title=self.title,
-                    severity=self.severity,
-                    resource_id=f"arn:aws:s3:::{bucket_name}",
-                    region=context.aws_region or "global",
-                    description=self.description,
-                    remediation=self.remediation,
-                    cloud_provider=self.cloud_provider,
+            except ClientError as e:
+                if aws_error_code(e) == "ServerSideEncryptionConfigurationNotFoundError":
+                    findings.append(self.finding(arn, region, "No default encryption configured"))
+                else:
+                    self.record_error(arn, e)
+                continue
+
+            rules = encryption.get("ServerSideEncryptionConfiguration", {}).get("Rules", [])
+            algorithms = [
+                rule.get("ApplyServerSideEncryptionByDefault", {}).get("SSEAlgorithm", "")
+                for rule in rules
+            ]
+            if not any(alg.startswith("aws:kms") for alg in algorithms):
+                findings.append(self.finding(
+                    arn, region, f"Default encryption: {', '.join(algorithms) or 'none'}"
                 ))
 
         return findings

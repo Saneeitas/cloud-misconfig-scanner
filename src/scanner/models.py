@@ -44,6 +44,8 @@ class Finding:
     description: str
     remediation: str
     cloud_provider: str
+    # Resource-specific evidence, e.g. "port 22 open to 0.0.0.0/0 via rule allow-ssh".
+    details: str = ""
 
     def to_dict(self) -> dict:
         """Serialize to a JSON-compatible dictionary."""
@@ -56,6 +58,7 @@ class Finding:
             "description": self.description,
             "remediation": self.remediation,
             "cloud_provider": self.cloud_provider,
+            "details": self.details,
         }
 
 
