@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud-misconfig-scanner"
-version = "0.1.0"
-description = "Read-only cloud security misconfiguration scanner (AWS checks today, Azure planned)"
+version = "0.2.0"
+description = "Read-only multi-cloud (AWS, Azure, GCP) security misconfiguration scanner"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -18,7 +18,10 @@ dependencies = [
     "azure-mgmt-keyvault>=10.0",
     "azure-mgmt-authorization>=4.0",
     "azure-mgmt-security>=6.0",
+    "azure-mgmt-subscription>=3.1",
     "azure-identity>=1.14",
+    "google-api-python-client>=2.100",
+    "google-auth>=2.20",
 ]
 
 [project.optional-dependencies]
@@ -40,11 +43,22 @@ where = ["src"]
 target-version = "py311"
 line-length = 100
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "BLE", "PIE", "RUF"]
+ignore = ["S101"]  # assert is used to narrow Optional clients for mypy
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "BLE", "B017"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = false
 warn_return_any = true
 warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["googleapiclient.*", "google.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

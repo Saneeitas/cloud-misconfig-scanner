@@ -1,0 +1,1 @@
+"""GCP misconfiguration checks."""

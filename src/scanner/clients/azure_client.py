@@ -6,9 +6,21 @@ and can ONLY call methods that begin with allowed prefixes (get, list).
 
 Any other attribute access, including mutating methods (create, update, delete,
 begin_*), raises ReadOnlyViolationError immediately.
+
+Some Azure "list" operations are actually POSTs that return secrets, such as
+storage_accounts.list_keys and list_account_sas. Those are denied by name,
+because handing a scanner the keys to every storage account turns a read-only
+audit identity into a data-access identity.
 """
 
+from typing import Any
+
 from scanner.clients.aws_client import ReadOnlyViolationError
+
+ARM_SCOPE = "https://management.azure.com/.default"
+
+# Name fragments of read-prefixed methods that return keys, tokens or secrets.
+AZURE_SENSITIVE_FRAGMENTS = ("keys", "_sas", "secret", "credential", "password", "token")
 
 
 class ReadOnlyAzureServiceProxy:
@@ -19,12 +31,17 @@ class ReadOnlyAzureServiceProxy:
     def __init__(self, raw_client: object):
         self._raw_client = raw_client
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> Any:
         if not name.startswith(self.ALLOWED_PREFIXES):
             raise ReadOnlyViolationError(
                 f"Method '{name}' is not a read-only operation. "
                 f"Only methods starting with {self.ALLOWED_PREFIXES} are allowed. "
                 f"This scanner is strictly read-only by design."
+            )
+        if any(fragment in name for fragment in AZURE_SENSITIVE_FRAGMENTS):
+            raise ReadOnlyViolationError(
+                f"Method '{name}' returns keys or secrets. "
+                "A configuration scanner never needs to read them."
             )
         return getattr(self._raw_client, name)
 
@@ -39,7 +56,7 @@ class ReadOnlyAzureClient:
         storage_client.create(...)                    # Raises ReadOnlyViolationError
     """
 
-    def __init__(self, credential: object | None = None, subscription_id: str = ""):
+    def __init__(self, credential: Any = None, subscription_id: str = ""):
         self._credential = credential
         self._subscription_id = subscription_id
 
@@ -83,8 +100,20 @@ class ReadOnlyAzureClient:
         return ReadOnlyAzureServiceProxy(client.role_definitions)
 
     def pricings(self) -> ReadOnlyAzureServiceProxy:
-        """Get a read-only proxy for SecurityCenter pricings."""
+        """Get a read-only proxy for Defender for Cloud pricings."""
         from azure.mgmt.security import SecurityCenter
 
-        client = SecurityCenter(self._credential, self._subscription_id, "")
+        client = SecurityCenter(self._credential, self._subscription_id)
         return ReadOnlyAzureServiceProxy(client.pricings)
+
+
+def list_subscriptions(credential: Any) -> list[tuple[str, str]]:
+    """Return (subscription_id, display_name) for every enabled subscription."""
+    from azure.mgmt.subscription import SubscriptionClient
+
+    proxy = ReadOnlyAzureServiceProxy(SubscriptionClient(credential).subscriptions)
+    return [
+        (sub.subscription_id, sub.display_name)
+        for sub in proxy.list()
+        if str(getattr(sub, "state", "Enabled")).endswith("Enabled")
+    ]

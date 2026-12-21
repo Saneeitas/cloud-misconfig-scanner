@@ -8,7 +8,10 @@ Derived from the S3 phase of the AWS lab where versioning was enabled as a
 defense-in-depth data protection control.
 """
 
+from botocore.exceptions import ClientError
+
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import iter_buckets
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -49,30 +52,18 @@ class S3VersioningCheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
-        s3 = context.aws_client.service("s3")
-        buckets = s3.list_buckets().get("Buckets", [])
-
-        for bucket in buckets:
-            bucket_name = bucket["Name"]
+        for bucket_name, region, s3 in iter_buckets(context):
+            arn = f"arn:aws:s3:::{bucket_name}"
             try:
-                versioning = s3.get_bucket_versioning(Bucket=bucket_name)
-                status = versioning.get("Status", "")
-                if status != "Enabled":
-                    findings.append(Finding(
-                        check_id=self.id,
-                        title=self.title,
-                        severity=self.severity,
-                        resource_id=f"arn:aws:s3:::{bucket_name}",
-                        region=context.aws_region or "global",
-                        description=self.description,
-                        remediation=self.remediation,
-                        cloud_provider=self.cloud_provider,
-                    ))
-            except Exception:
+                status = s3.get_bucket_versioning(Bucket=bucket_name).get("Status", "")
+            except ClientError as e:
+                self.record_error(arn, e)
                 continue
+            if status != "Enabled":
+                findings.append(self.finding(arn, region, f"Status: {status or 'never enabled'}"))
 
         return findings

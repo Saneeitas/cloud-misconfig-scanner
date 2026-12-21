@@ -1,6 +1,7 @@
 """Rich table formatter for human-readable terminal output."""
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from scanner.models import ScanResult, Severity
@@ -25,21 +26,27 @@ def format_table(result: ScanResult, console: Console | None = None) -> None:
         return
 
     table = Table(title="Scan Findings", show_lines=True)
-    table.add_column("Check ID", style="bold", width=12)
-    table.add_column("Title", width=35)
-    table.add_column("Severity", width=10)
-    table.add_column("Provider", width=8)
-    table.add_column("Resource", width=40, overflow="fold")
-    table.add_column("Region", width=15)
+    table.add_column("Check ID", style="bold", min_width=11, no_wrap=True)
+    table.add_column("Title / details", ratio=3, min_width=24, overflow="fold")
+    table.add_column("Severity", min_width=8, no_wrap=True)
+    table.add_column("Cloud", min_width=5, no_wrap=True)
+    table.add_column("Resource", ratio=3, min_width=24, overflow="fold")
+    table.add_column("Location", min_width=9, no_wrap=True)
 
-    for finding in result.findings:
+    order = [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]
+    findings = sorted(result.findings, key=lambda f: (order.index(f.severity), f.check_id))
+
+    for finding in findings:
         color = SEVERITY_COLORS.get(finding.severity, "white")
+        title = escape(finding.title)
+        if finding.details:
+            title += f"\n[dim]{escape(finding.details)}[/dim]"
         table.add_row(
             finding.check_id,
-            finding.title,
+            title,
             f"[{color}]{finding.severity.value}[/{color}]",
             finding.cloud_provider.upper(),
-            finding.resource_id,
+            escape(finding.resource_id),
             finding.region,
         )
 

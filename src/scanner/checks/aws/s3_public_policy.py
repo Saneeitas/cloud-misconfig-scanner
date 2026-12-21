@@ -15,7 +15,11 @@ where bucket policies were locked to specific IAM principal ARNs only.
 
 import json
 
+from botocore.exceptions import ClientError
+
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import iter_buckets
+from scanner.clients.aws_client import aws_error_code
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -56,42 +60,35 @@ class S3PublicPolicyCheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
-        s3 = context.aws_client.service("s3")
-        buckets = s3.list_buckets().get("Buckets", [])
-
-        for bucket in buckets:
-            bucket_name = bucket["Name"]
+        for bucket_name, region, s3 in iter_buckets(context):
+            arn = f"arn:aws:s3:::{bucket_name}"
             try:
                 policy_response = s3.get_bucket_policy(Bucket=bucket_name)
-                policy = json.loads(policy_response["Policy"])
-
-                statements = policy.get("Statement", [])
-                if isinstance(statements, dict):
-                    statements = [statements]
-
-                for statement in statements:
-                    if statement.get("Effect") != "Allow":
-                        continue
-                    principal = statement.get("Principal", {})
-                    if self._is_public_principal(principal):
-                        findings.append(Finding(
-                            check_id=self.id,
-                            title=self.title,
-                            severity=self.severity,
-                            resource_id=f"arn:aws:s3:::{bucket_name}",
-                            region=context.aws_region or "global",
-                            description=self.description,
-                            remediation=self.remediation,
-                            cloud_provider=self.cloud_provider,
-                        ))
-                        break  # One finding per bucket is enough
-            except Exception:
-                # No bucket policy or access denied — not a finding
+            except ClientError as e:
+                if aws_error_code(e) != "NoSuchBucketPolicy":
+                    self.record_error(arn, e)
                 continue
+
+            policy = json.loads(policy_response["Policy"])
+            statements = policy.get("Statement", [])
+            if isinstance(statements, dict):
+                statements = [statements]
+
+            for statement in statements:
+                if statement.get("Effect") != "Allow":
+                    continue
+                if self._is_public_principal(statement.get("Principal", {})):
+                    details = f"Sid {statement['Sid']}" if statement.get("Sid") else ""
+                    if statement.get("Condition"):
+                        details = (details + "; " if details else "") + (
+                            "has a Condition, review whether it limits callers"
+                        )
+                    findings.append(self.finding(arn, region, details))
+                    break  # One finding per bucket is enough
 
         return findings
 

@@ -8,7 +8,10 @@ Derived from the S3 phase where access logging to a dedicated log bucket
 was configured as a core security control.
 """
 
+from botocore.exceptions import ClientError
+
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import iter_buckets
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -49,29 +52,18 @@ class S3LoggingCheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
-        s3 = context.aws_client.service("s3")
-        buckets = s3.list_buckets().get("Buckets", [])
-
-        for bucket in buckets:
-            bucket_name = bucket["Name"]
+        for bucket_name, region, s3 in iter_buckets(context):
+            arn = f"arn:aws:s3:::{bucket_name}"
             try:
                 logging_config = s3.get_bucket_logging(Bucket=bucket_name)
-                if "LoggingEnabled" not in logging_config:
-                    findings.append(Finding(
-                        check_id=self.id,
-                        title=self.title,
-                        severity=self.severity,
-                        resource_id=f"arn:aws:s3:::{bucket_name}",
-                        region=context.aws_region or "global",
-                        description=self.description,
-                        remediation=self.remediation,
-                        cloud_provider=self.cloud_provider,
-                    ))
-            except Exception:
+            except ClientError as e:
+                self.record_error(arn, e)
                 continue
+            if "LoggingEnabled" not in logging_config:
+                findings.append(self.finding(arn, region))
 
         return findings

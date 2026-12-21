@@ -10,8 +10,12 @@ specific actions and resource ARNs.
 """
 
 import json
+from urllib.parse import unquote
+
+from botocore.exceptions import ClientError
 
 from scanner.base_check import BaseCheck
+from scanner.checks.aws._helpers import paginate
 from scanner.context import ScanContext
 from scanner.models import Finding, Severity
 
@@ -52,54 +56,48 @@ class IAMOverlyPermissiveCheck(BaseCheck):
         )
 
     def run(self, context: ScanContext) -> list[Finding]:
-        findings = []
+        findings: list[Finding] = []
         if not context.aws_client:
             return findings
 
         iam = context.aws_client.service("iam")
 
-        # Check customer-managed policies
-        paginator_params = {"Scope": "Local"}
-        policies = iam.list_policies(**paginator_params).get("Policies", [])
-
-        for policy in policies:
+        # Customer-managed policies only: AWS-managed ones like AdministratorAccess
+        # are expected to be broad, and attaching them is a separate decision.
+        for policy in paginate(iam, "list_policies", "Policies", Scope="Local"):
             policy_arn = policy["Arn"]
-            version_id = policy["DefaultVersionId"]
             try:
                 version = iam.get_policy_version(
-                    PolicyArn=policy_arn, VersionId=version_id
+                    PolicyArn=policy_arn, VersionId=policy["DefaultVersionId"]
                 )
-                document = version["PolicyVersion"]["Document"]
-                if isinstance(document, str):
-                    document = json.loads(document)
-
-                statements = document.get("Statement", [])
-                if isinstance(statements, dict):
-                    statements = [statements]
-
-                for stmt in statements:
-                    if stmt.get("Effect") != "Allow":
-                        continue
-                    actions = stmt.get("Action", [])
-                    resources = stmt.get("Resource", [])
-                    if isinstance(actions, str):
-                        actions = [actions]
-                    if isinstance(resources, str):
-                        resources = [resources]
-
-                    if "*" in actions and "*" in resources:
-                        findings.append(Finding(
-                            check_id=self.id,
-                            title=self.title,
-                            severity=self.severity,
-                            resource_id=policy_arn,
-                            region=context.aws_region or "global",
-                            description=self.description,
-                            remediation=self.remediation,
-                            cloud_provider=self.cloud_provider,
-                        ))
-                        break
-            except Exception:
+            except ClientError as e:
+                self.record_error(policy_arn, e)
                 continue
 
+            document = version["PolicyVersion"]["Document"]
+            if isinstance(document, str):
+                document = json.loads(unquote(document))
+
+            if self._grants_full_admin(document):
+                attached = policy.get("AttachmentCount", 0)
+                findings.append(self.finding(
+                    policy_arn, "global", f"Attached to {attached} principal(s)"
+                ))
+
         return findings
+
+    @staticmethod
+    def _grants_full_admin(document: dict) -> bool:
+        statements = document.get("Statement", [])
+        if isinstance(statements, dict):
+            statements = [statements]
+        for stmt in statements:
+            if stmt.get("Effect") != "Allow":
+                continue
+            actions = stmt.get("Action", [])
+            resources = stmt.get("Resource", [])
+            actions = [actions] if isinstance(actions, str) else actions
+            resources = [resources] if isinstance(resources, str) else resources
+            if ("*" in actions or "*:*" in actions) and "*" in resources:
+                return True
+        return False

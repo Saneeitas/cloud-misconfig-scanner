@@ -1,12 +1,19 @@
 """JSON formatter for machine-readable output."""
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Any
 
 from scanner.models import ScanResult
 
+# 1.1 added metadata.targets, metadata.skipped_providers and findings[].details.
+# Changes are additive only, so 1.0 consumers keep working.
+SCHEMA_VERSION = "1.1"
 
-def format_json(result: ScanResult, provider: str, region: str = "") -> str:
+
+def format_json(result: ScanResult, provider: str, region: str = "",
+                targets: dict[str, dict[str, Any]] | None = None,
+                skipped: list[str] | None = None) -> str:
     """Render scan results as a stable JSON schema.
 
     The schema is versioned so downstream consumers (CI pipelines, dashboards)
@@ -17,11 +24,13 @@ def format_json(result: ScanResult, provider: str, region: str = "") -> str:
         severity_counts[f.severity.value.lower()] += 1
 
     output = {
-        "version": "1.0",
+        "version": SCHEMA_VERSION,
         "metadata": {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "provider": provider,
             "region": region,
+            "targets": targets or {},
+            "skipped_providers": skipped or [],
             "checks_run": result.checks_run,
             "findings_count": severity_counts,
             "total_findings": len(result.findings),
@@ -30,4 +39,4 @@ def format_json(result: ScanResult, provider: str, region: str = "") -> str:
         "errors": result.errors,
     }
 
-    return json.dumps(output, indent=2)
+    return json.dumps(output, indent=2, default=str)
